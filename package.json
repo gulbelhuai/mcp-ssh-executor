@@ -1,0 +1,52 @@
+{
+  "name": "@htmitech/mcp-ssh-executor",
+  "version": "1.0.0",
+  "description": "MCP server for SSH connection and command execution with encrypted password support",
+  "main": "dist/index.js",
+  "type": "module",
+  "bin": {
+    "mcp-ssh-executor": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "servers.example.json",
+    "README.md"
+  ],
+  "keywords": [
+    "mcp",
+    "ssh",
+    "model-context-protocol",
+    "ai",
+    "cursor",
+    "claude"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/your-username/mcp-ssh-executor"
+  },
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "encrypt-password": "tsx src/tools/encrypt-password.ts",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "ssh2": "^1.15.0",
+    "uuid": "^9.0.0",
+    "zod": "^3.22.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@types/ssh2": "^1.11.0",
+    "@types/uuid": "^9.0.0",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
+

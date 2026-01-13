@@ -1,0 +1,27 @@
+{
+  "servers": {
+    "production": {
+      "host": "192.168.1.100",
+      "port": 22,
+      "username": "root",
+      "passwordEncrypted": "加密后的密码，使用 npm run encrypt-password 生成",
+      "sudoPasswordEncrypted": "加密后的sudo密码（可选，如果不设置则使用登录密码）"
+    },
+    "development": {
+      "host": "dev.example.com",
+      "port": 22,
+      "username": "developer",
+      "password": "明文密码（不推荐，仅用于测试）",
+      "sudoPassword": "sudo密码"
+    },
+    "with-key": {
+      "host": "secure.example.com",
+      "port": 22,
+      "username": "admin",
+      "privateKeyPath": "~/.ssh/id_rsa",
+      "sudoPasswordEncrypted": "加密后的sudo密码"
+    }
+  },
+  "masterKeyEnv": "MCP_SSH_MASTER_KEY"
+}
+
