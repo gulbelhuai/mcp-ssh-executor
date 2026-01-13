@@ -1,6 +1,9 @@
 /**
  * SSH连接管理器
+ * SSH Connection Manager
+ * 
  * 负责管理SSH连接、执行命令、处理sudo密码输入
+ * Responsible for managing SSH connections, executing commands, and handling sudo password input
  */
 
 import { Client, ClientChannel } from 'ssh2';
@@ -30,6 +33,7 @@ export interface StreamingOutput {
 
 /**
  * SSH连接管理器类
+ * SSH Connection Manager Class
  */
 export class SSHManager extends EventEmitter {
   private client: Client;
@@ -42,6 +46,10 @@ export class SSHManager extends EventEmitter {
     this.setupEventHandlers();
   }
 
+  /**
+   * 设置事件处理器
+   * Setup event handlers
+   */
   private setupEventHandlers() {
     this.client.on('ready', () => {
       this.connected = true;
@@ -64,6 +72,7 @@ export class SSHManager extends EventEmitter {
 
   /**
    * 连接到SSH服务器
+   * Connect to SSH server
    */
   async connect(config: SSHConfig): Promise<void> {
     if (this.connected) {
@@ -74,7 +83,7 @@ export class SSHManager extends EventEmitter {
 
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
-        reject(new Error('Connection timeout'));
+        reject(new Error('Connection timeout / 连接超时'));
       }, 30000);
 
       this.client.once('ready', () => {
@@ -101,6 +110,7 @@ export class SSHManager extends EventEmitter {
 
   /**
    * 断开SSH连接
+   * Disconnect SSH connection
    */
   async disconnect(): Promise<void> {
     if (this.connected) {
@@ -111,6 +121,7 @@ export class SSHManager extends EventEmitter {
 
   /**
    * 检查是否已连接
+   * Check if connected
    */
   isConnected(): boolean {
     return this.connected;
@@ -118,10 +129,11 @@ export class SSHManager extends EventEmitter {
 
   /**
    * 执行命令（同步模式，等待命令完成）
+   * Execute command (synchronous mode, wait for completion)
    */
   async executeCommand(command: string, timeout: number = 60000): Promise<CommandResult> {
     if (!this.connected) {
-      throw new Error('SSH not connected');
+      throw new Error('SSH not connected / SSH未连接');
     }
 
     const startTime = Date.now();
@@ -129,10 +141,11 @@ export class SSHManager extends EventEmitter {
 
     return new Promise((resolve, reject) => {
       const timeoutId = setTimeout(() => {
-        reject(new Error(`Command timeout after ${timeout}ms`));
+        reject(new Error(`Command timeout after ${timeout}ms / 命令超时 ${timeout}ms`));
       }, timeout);
 
       // 对于sudo命令，使用pty模式
+      // For sudo commands, use pty mode
       const execOptions = isSudoCommand ? { pty: true } : {};
 
       this.client.exec(command, execOptions, (err: Error | undefined, stream: ClientChannel) => {
@@ -151,11 +164,13 @@ export class SSHManager extends EventEmitter {
           stdout += output;
 
           // 检测sudo密码提示并自动输入
+          // Detect sudo password prompt and auto-input
           if (isSudoCommand && !sudoPasswordSent && this.isSudoPasswordPrompt(output)) {
             if (this.config?.sudoPassword) {
               stream.write(this.config.sudoPassword + '\n');
               sudoPasswordSent = true;
               // 从stdout中移除密码提示
+              // Remove password prompt from stdout
               stdout = stdout.replace(/\[sudo\].*password.*:/gi, '');
             }
           }
@@ -170,6 +185,7 @@ export class SSHManager extends EventEmitter {
           const duration = Date.now() - startTime;
           
           // 清理可能的密码提示残留
+          // Clean up possible password prompt residue
           stdout = this.cleanSudoOutput(stdout);
           
           resolve({
@@ -190,14 +206,17 @@ export class SSHManager extends EventEmitter {
 
   /**
    * 异步执行命令，返回流式输出
+   * Execute command asynchronously, return streaming output
+   * 
    * 用于长时间运行的命令
+   * For long-running commands
    */
   executeCommandAsync(
     command: string,
     onOutput: (output: StreamingOutput) => void
   ): Promise<{ stream: ClientChannel; cancel: () => void }> {
     if (!this.connected) {
-      throw new Error('SSH not connected');
+      throw new Error('SSH not connected / SSH未连接');
     }
 
     const isSudoCommand = this.isSudoCommand(command);
@@ -217,11 +236,12 @@ export class SSHManager extends EventEmitter {
           const output = data.toString();
 
           // 检测sudo密码提示并自动输入
+          // Detect sudo password prompt and auto-input
           if (isSudoCommand && !sudoPasswordSent && this.isSudoPasswordPrompt(output)) {
             if (this.config?.sudoPassword) {
               stream.write(this.config.sudoPassword + '\n');
               sudoPasswordSent = true;
-              return; // 不输出密码提示
+              return; // 不输出密码提示 / Don't output password prompt
             }
           }
 
@@ -246,11 +266,15 @@ export class SSHManager extends EventEmitter {
         stream.on('close', (code: number) => {
           onOutput({
             type: 'status',
-            data: `Command exited with code ${code}`,
+            data: `Command exited with code ${code} / 命令退出码 ${code}`,
             timestamp: Date.now(),
           });
         });
 
+        /**
+         * 取消命令执行
+         * Cancel command execution
+         */
         const cancel = () => {
           stream.signal('SIGTERM');
           setTimeout(() => {
@@ -265,6 +289,7 @@ export class SSHManager extends EventEmitter {
 
   /**
    * 检查命令是否是sudo命令
+   * Check if command is a sudo command
    */
   private isSudoCommand(command: string): boolean {
     const trimmed = command.trim().toLowerCase();
@@ -273,6 +298,7 @@ export class SSHManager extends EventEmitter {
 
   /**
    * 检查输出是否包含sudo密码提示
+   * Check if output contains sudo password prompt
    */
   private isSudoPasswordPrompt(output: string): boolean {
     const lowerOutput = output.toLowerCase();
@@ -286,6 +312,7 @@ export class SSHManager extends EventEmitter {
 
   /**
    * 清理sudo相关的输出
+   * Clean sudo-related output
    */
   private cleanSudoOutput(output: string): string {
     return output
@@ -294,4 +321,3 @@ export class SSHManager extends EventEmitter {
       .replace(/\r/g, '');
   }
 }
-

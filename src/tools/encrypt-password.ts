@@ -2,12 +2,18 @@
 
 /**
  * 密码加密命令行工具
- * 用法: npx tsx src/tools/encrypt-password.ts <password> [masterKey]
+ * Password Encryption CLI Tool
+ * 
+ * 用法 / Usage: npx tsx src/tools/encrypt-password.ts <password> [masterKey]
  */
 
 import { encryptPassword, decryptPassword, generateMasterKey } from '../crypto/password-crypto.js';
 import readline from 'readline';
 
+/**
+ * 提示用户输入
+ * Prompt user for input
+ */
 async function prompt(question: string, hidden: boolean = false): Promise<string> {
   const rl = readline.createInterface({
     input: process.stdin,
@@ -54,79 +60,84 @@ async function prompt(question: string, hidden: boolean = false): Promise<string
 async function main() {
   const args = process.argv.slice(2);
   
-  console.log('🔐 MCP SSH Executor - 密码加密工具\n');
+  console.log('🔐 MCP SSH Executor - Password Encryption Tool / 密码加密工具\n');
 
+  // 生成主密钥模式 / Generate master key mode
   if (args[0] === 'generate-key') {
     const key = generateMasterKey();
-    console.log('生成的主密钥:');
+    console.log('Generated master key / 生成的主密钥:');
     console.log(key);
-    console.log('\n请将此密钥保存到安全的地方，并设置为环境变量:');
+    console.log('\nPlease save this key securely and set as environment variable:');
+    console.log('请将此密钥保存到安全的地方，并设置为环境变量:');
     console.log('  Windows (PowerShell): $env:MCP_SSH_MASTER_KEY = "' + key + '"');
     console.log('  Linux/Mac: export MCP_SSH_MASTER_KEY="' + key + '"');
     return;
   }
 
+  // 解密模式 / Decrypt mode
   if (args[0] === 'decrypt') {
-    const encrypted = args[1] || await prompt('请输入加密后的密码: ');
-    const masterKey = args[2] || process.env.MCP_SSH_MASTER_KEY || await prompt('请输入主密钥: ');
+    const encrypted = args[1] || await prompt('Enter encrypted password / 请输入加密后的密码: ');
+    const masterKey = args[2] || process.env.MCP_SSH_MASTER_KEY || await prompt('Enter master key / 请输入主密钥: ');
     
     try {
       const decrypted = decryptPassword(encrypted, masterKey);
-      console.log('\n解密后的密码:', decrypted);
+      console.log('\nDecrypted password / 解密后的密码:', decrypted);
     } catch (error) {
-      console.error('\n解密失败:', error instanceof Error ? error.message : error);
+      console.error('\nDecryption failed / 解密失败:', error instanceof Error ? error.message : error);
     }
     return;
   }
 
-  // 加密模式
+  // 加密模式 / Encrypt mode
   let password: string;
   let masterKey: string;
 
   if (args.length >= 1) {
     password = args[0];
   } else {
-    password = await prompt('请输入要加密的密码: ', true);
+    password = await prompt('Enter password to encrypt / 请输入要加密的密码: ', true);
   }
 
   if (args.length >= 2) {
     masterKey = args[1];
   } else if (process.env.MCP_SSH_MASTER_KEY) {
     masterKey = process.env.MCP_SSH_MASTER_KEY;
+    console.log('Using master key from MCP_SSH_MASTER_KEY environment variable');
     console.log('使用环境变量 MCP_SSH_MASTER_KEY 中的主密钥');
   } else {
-    const useNew = await prompt('是否生成新的主密钥? (y/n): ');
+    const useNew = await prompt('Generate new master key? / 是否生成新的主密钥? (y/n): ');
     if (useNew.toLowerCase() === 'y') {
       masterKey = generateMasterKey();
-      console.log('\n生成的主密钥:', masterKey);
+      console.log('\nGenerated master key / 生成的主密钥:', masterKey);
+      console.log('Please save this key and set as MCP_SSH_MASTER_KEY environment variable');
       console.log('请保存此密钥并设置为 MCP_SSH_MASTER_KEY 环境变量\n');
     } else {
-      masterKey = await prompt('请输入主密钥: ');
+      masterKey = await prompt('Enter master key / 请输入主密钥: ');
     }
   }
 
   const encrypted = encryptPassword(password, masterKey);
 
-  console.log('\n加密结果:');
+  console.log('\nEncryption result / 加密结果:');
   console.log('━'.repeat(60));
   console.log(encrypted);
   console.log('━'.repeat(60));
-  console.log('\n将此值添加到 servers.json 配置文件中:');
+  console.log('\nAdd this value to servers.json config file:');
+  console.log('将此值添加到 servers.json 配置文件中:');
   console.log('  "passwordEncrypted": "' + encrypted + '"');
-  console.log('  或');
+  console.log('  or / 或');
   console.log('  "sudoPasswordEncrypted": "' + encrypted + '"');
 
-  // 验证加密结果
+  // 验证加密结果 / Verify encryption result
   try {
     const verified = decryptPassword(encrypted, masterKey);
     if (verified === password) {
-      console.log('\n✅ 验证成功: 加密后可正确解密');
+      console.log('\n✅ Verification successful: can decrypt correctly');
+      console.log('✅ 验证成功: 加密后可正确解密');
     }
   } catch (error) {
-    console.error('\n❌ 验证失败:', error);
+    console.error('\n❌ Verification failed / 验证失败:', error);
   }
 }
 
 main().catch(console.error);
-
-

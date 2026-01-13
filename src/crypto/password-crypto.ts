@@ -1,6 +1,9 @@
 /**
  * 密码加解密模块
+ * Password Encryption/Decryption Module
+ * 
  * 使用 AES-256-GCM 算法进行加密
+ * Uses AES-256-GCM algorithm for encryption
  */
 
 import crypto from 'crypto';
@@ -12,6 +15,7 @@ const SALT_LENGTH = 32;
 
 /**
  * 从密钥字符串派生出加密密钥
+ * Derive encryption key from master key string
  */
 function deriveKey(masterKey: string, salt: Buffer): Buffer {
   return crypto.pbkdf2Sync(masterKey, salt, 100000, 32, 'sha256');
@@ -19,9 +23,11 @@ function deriveKey(masterKey: string, salt: Buffer): Buffer {
 
 /**
  * 加密密码
- * @param plaintext 明文密码
- * @param masterKey 主密钥（可以从环境变量获取）
- * @returns 加密后的字符串（包含salt、iv、authTag和密文）
+ * Encrypt password
+ * 
+ * @param plaintext 明文密码 / Plain text password
+ * @param masterKey 主密钥（可以从环境变量获取）/ Master key (can be obtained from environment variable)
+ * @returns 加密后的字符串（包含salt、iv、authTag和密文）/ Encrypted string (contains salt, iv, authTag and ciphertext)
  */
 export function encryptPassword(plaintext: string, masterKey: string): string {
   const salt = crypto.randomBytes(SALT_LENGTH);
@@ -36,6 +42,7 @@ export function encryptPassword(plaintext: string, masterKey: string): string {
   const authTag = cipher.getAuthTag();
   
   // 格式: salt:iv:authTag:encrypted
+  // Format: salt:iv:authTag:encrypted
   return [
     salt.toString('hex'),
     iv.toString('hex'),
@@ -46,15 +53,17 @@ export function encryptPassword(plaintext: string, masterKey: string): string {
 
 /**
  * 解密密码
- * @param encryptedData 加密的字符串
- * @param masterKey 主密钥
- * @returns 解密后的明文密码
+ * Decrypt password
+ * 
+ * @param encryptedData 加密的字符串 / Encrypted string
+ * @param masterKey 主密钥 / Master key
+ * @returns 解密后的明文密码 / Decrypted plain text password
  */
 export function decryptPassword(encryptedData: string, masterKey: string): string {
   const parts = encryptedData.split(':');
   
   if (parts.length !== 4) {
-    throw new Error('Invalid encrypted data format');
+    throw new Error('Invalid encrypted data format / 无效的加密数据格式');
   }
   
   const [saltHex, ivHex, authTagHex, encrypted] = parts;
@@ -75,9 +84,8 @@ export function decryptPassword(encryptedData: string, masterKey: string): strin
 
 /**
  * 生成随机主密钥
+ * Generate random master key
  */
 export function generateMasterKey(): string {
   return crypto.randomBytes(32).toString('hex');
 }
-
-

@@ -200,6 +200,19 @@ npm run build
 npm start
 ```
 
+## 测试
+
+使用 MCP Inspector 官方测试工具进行调试：
+
+```bash
+npx @modelcontextprotocol/inspector node dist/index.js
+```
+
+启动后会自动打开浏览器，访问 Web UI 界面进行测试。你可以：
+- 查看所有可用工具
+- 手动调用工具并查看返回结果
+- 配置环境变量（如 `MCP_SSH_MASTER_KEY`）
+
 ## License
 
 MIT

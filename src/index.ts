@@ -2,7 +2,10 @@
 
 /**
  * MCP SSH Executor Server
+ * MCP SSH 执行器服务器
+ * 
  * 提供SSH连接和命令执行功能的MCP服务器
+ * MCP server providing SSH connection and command execution capabilities
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -19,26 +22,26 @@ import { TaskManager } from './task/task-manager.js';
 import { ConfigManager } from './config/config-manager.js';
 import { encryptPassword, generateMasterKey } from './crypto/password-crypto.js';
 
-// 全局管理器实例
+// 全局管理器实例 / Global manager instances
 const sshManagers: Map<string, SSHManager> = new Map();
 const taskManager = new TaskManager();
 const configManager = new ConfigManager();
 
-// 定义工具
+// 定义工具 / Define tools
 const tools = [
   {
     name: 'ssh_connect',
-    description: '连接到SSH服务器。使用配置文件中预设的服务器配置。',
+    description: 'Connect to SSH server using preset configuration. / 连接到SSH服务器，使用配置文件中预设的服务器配置。',
     inputSchema: {
       type: 'object' as const,
       properties: {
         serverName: {
           type: 'string',
-          description: '服务器名称（在配置文件中定义）',
+          description: 'Server name (defined in config file) / 服务器名称（在配置文件中定义）',
         },
         connectionId: {
           type: 'string',
-          description: '连接ID，用于标识此连接（可选，默认使用服务器名称）',
+          description: 'Connection ID to identify this connection (optional, defaults to server name) / 连接ID，用于标识此连接（可选，默认使用服务器名称）',
         },
       },
       required: ['serverName'],
@@ -46,13 +49,13 @@ const tools = [
   },
   {
     name: 'ssh_disconnect',
-    description: '断开SSH连接',
+    description: 'Disconnect SSH connection. / 断开SSH连接。',
     inputSchema: {
       type: 'object' as const,
       properties: {
         connectionId: {
           type: 'string',
-          description: '连接ID',
+          description: 'Connection ID / 连接ID',
         },
       },
       required: ['connectionId'],
@@ -60,21 +63,21 @@ const tools = [
   },
   {
     name: 'ssh_execute',
-    description: '执行SSH命令（同步模式，等待命令完成）。支持自动检测sudo命令并输入密码。',
+    description: 'Execute SSH command (synchronous mode, wait for completion). Auto-detects sudo commands and inputs password. / 执行SSH命令（同步模式，等待命令完成）。支持自动检测sudo命令并输入密码。',
     inputSchema: {
       type: 'object' as const,
       properties: {
         connectionId: {
           type: 'string',
-          description: '连接ID',
+          description: 'Connection ID / 连接ID',
         },
         command: {
           type: 'string',
-          description: '要执行的命令',
+          description: 'Command to execute / 要执行的命令',
         },
         timeout: {
           type: 'number',
-          description: '命令超时时间（毫秒），默认60000',
+          description: 'Command timeout in milliseconds, default 60000 / 命令超时时间（毫秒），默认60000',
         },
       },
       required: ['connectionId', 'command'],
@@ -82,17 +85,17 @@ const tools = [
   },
   {
     name: 'ssh_execute_async',
-    description: '异步执行SSH命令。返回任务ID，可用于后续查询状态和结果。适用于长时间运行的命令。',
+    description: 'Execute SSH command asynchronously. Returns task ID for status/result queries. For long-running commands. / 异步执行SSH命令。返回任务ID，可用于后续查询状态和结果。适用于长时间运行的命令。',
     inputSchema: {
       type: 'object' as const,
       properties: {
         connectionId: {
           type: 'string',
-          description: '连接ID',
+          description: 'Connection ID / 连接ID',
         },
         command: {
           type: 'string',
-          description: '要执行的命令',
+          description: 'Command to execute / 要执行的命令',
         },
       },
       required: ['connectionId', 'command'],
@@ -100,13 +103,13 @@ const tools = [
   },
   {
     name: 'ssh_task_status',
-    description: '获取异步任务的状态',
+    description: 'Get async task status. / 获取异步任务的状态。',
     inputSchema: {
       type: 'object' as const,
       properties: {
         taskId: {
           type: 'string',
-          description: '任务ID',
+          description: 'Task ID / 任务ID',
         },
       },
       required: ['taskId'],
@@ -114,26 +117,26 @@ const tools = [
   },
   {
     name: 'ssh_task_output',
-    description: '获取异步任务的输出',
+    description: 'Get async task output. / 获取异步任务的输出。',
     inputSchema: {
       type: 'object' as const,
       properties: {
         taskId: {
           type: 'string',
-          description: '任务ID',
+          description: 'Task ID / 任务ID',
         },
         outputType: {
           type: 'string',
           enum: ['stdout', 'stderr', 'all'],
-          description: '输出类型：stdout、stderr 或 all（默认all）',
+          description: 'Output type: stdout, stderr or all (default all) / 输出类型：stdout、stderr 或 all（默认all）',
         },
         startIndex: {
           type: 'number',
-          description: '起始索引（用于分页获取输出）',
+          description: 'Start index for pagination / 起始索引（用于分页获取输出）',
         },
         limit: {
           type: 'number',
-          description: '获取数量限制',
+          description: 'Limit count / 获取数量限制',
         },
       },
       required: ['taskId'],
@@ -141,13 +144,13 @@ const tools = [
   },
   {
     name: 'ssh_task_cancel',
-    description: '取消正在运行的异步任务',
+    description: 'Cancel running async task. / 取消正在运行的异步任务。',
     inputSchema: {
       type: 'object' as const,
       properties: {
         taskId: {
           type: 'string',
-          description: '任务ID',
+          description: 'Task ID / 任务ID',
         },
       },
       required: ['taskId'],
@@ -155,21 +158,21 @@ const tools = [
   },
   {
     name: 'ssh_list_tasks',
-    description: '列出所有任务',
+    description: 'List all tasks. / 列出所有任务。',
     inputSchema: {
       type: 'object' as const,
       properties: {
         status: {
           type: 'string',
           enum: ['pending', 'running', 'completed', 'failed', 'cancelled'],
-          description: '按状态筛选（可选）',
+          description: 'Filter by status (optional) / 按状态筛选（可选）',
         },
       },
     },
   },
   {
     name: 'ssh_list_connections',
-    description: '列出当前所有SSH连接',
+    description: 'List all current SSH connections. / 列出当前所有SSH连接。',
     inputSchema: {
       type: 'object' as const,
       properties: {},
@@ -177,7 +180,7 @@ const tools = [
   },
   {
     name: 'ssh_list_servers',
-    description: '列出配置文件中的所有服务器',
+    description: 'List all servers in configuration file. / 列出配置文件中的所有服务器。',
     inputSchema: {
       type: 'object' as const,
       properties: {},
@@ -185,17 +188,17 @@ const tools = [
   },
   {
     name: 'ssh_encrypt_password',
-    description: '加密密码，用于添加到配置文件',
+    description: 'Encrypt password for adding to config file. / 加密密码，用于添加到配置文件。',
     inputSchema: {
       type: 'object' as const,
       properties: {
         password: {
           type: 'string',
-          description: '要加密的密码',
+          description: 'Password to encrypt / 要加密的密码',
         },
         masterKey: {
           type: 'string',
-          description: '主密钥（可选，如果不提供则使用环境变量中的密钥）',
+          description: 'Master key (optional, uses env var if not provided) / 主密钥（可选，如果不提供则使用环境变量中的密钥）',
         },
       },
       required: ['password'],
@@ -203,7 +206,7 @@ const tools = [
   },
   {
     name: 'ssh_generate_master_key',
-    description: '生成新的主密钥',
+    description: 'Generate new master key. / 生成新的主密钥。',
     inputSchema: {
       type: 'object' as const,
       properties: {},
@@ -211,7 +214,7 @@ const tools = [
   },
 ];
 
-// 创建MCP服务器
+// 创建MCP服务器 / Create MCP server
 const server = new Server(
   {
     name: 'mcp-ssh-executor',
@@ -224,12 +227,12 @@ const server = new Server(
   }
 );
 
-// 处理工具列表请求
+// 处理工具列表请求 / Handle tool list request
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   return { tools };
 });
 
-// 处理工具调用请求
+// 处理工具调用请求 / Handle tool call request
 server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name: string; arguments?: Record<string, unknown> } }) => {
   const { name, arguments: args = {} } = request.params;
 
@@ -256,7 +259,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
                 connectionId: connId,
                 host: sshConfig.host,
                 username: sshConfig.username,
-                message: `Successfully connected to ${serverName}`,
+                message: `Successfully connected to ${serverName} / 成功连接到 ${serverName}`,
               }),
             },
           ],
@@ -268,7 +271,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
         const sshManager = sshManagers.get(connectionId);
 
         if (!sshManager) {
-          throw new Error(`Connection "${connectionId}" not found`);
+          throw new Error(`Connection "${connectionId}" not found / 连接 "${connectionId}" 未找到`);
         }
 
         await sshManager.disconnect();
@@ -280,7 +283,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
               type: 'text',
               text: JSON.stringify({
                 success: true,
-                message: `Disconnected from ${connectionId}`,
+                message: `Disconnected from ${connectionId} / 已断开 ${connectionId}`,
               }),
             },
           ],
@@ -296,11 +299,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
         const sshManager = sshManagers.get(connectionId);
 
         if (!sshManager) {
-          throw new Error(`Connection "${connectionId}" not found`);
+          throw new Error(`Connection "${connectionId}" not found / 连接 "${connectionId}" 未找到`);
         }
 
         if (!sshManager.isConnected()) {
-          throw new Error(`Connection "${connectionId}" is not active`);
+          throw new Error(`Connection "${connectionId}" is not active / 连接 "${connectionId}" 未激活`);
         }
 
         const result = await sshManager.executeCommand(command, timeout || 60000);
@@ -329,18 +332,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
         const sshManager = sshManagers.get(connectionId);
 
         if (!sshManager) {
-          throw new Error(`Connection "${connectionId}" not found`);
+          throw new Error(`Connection "${connectionId}" not found / 连接 "${connectionId}" 未找到`);
         }
 
         if (!sshManager.isConnected()) {
-          throw new Error(`Connection "${connectionId}" is not active`);
+          throw new Error(`Connection "${connectionId}" is not active / 连接 "${connectionId}" 未激活`);
         }
 
         const task = taskManager.createTask(command);
 
         // 异步执行任务（不等待完成）
+        // Execute task asynchronously (don't wait for completion)
         taskManager.executeTask(task.id, sshManager).catch((err) => {
-          console.error(`Task ${task.id} failed:`, err);
+          console.error(`Task ${task.id} failed / 任务 ${task.id} 失败:`, err);
         });
 
         return {
@@ -352,7 +356,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
                 taskId: task.id,
                 command: task.command,
                 status: task.status,
-                message: 'Task started, use ssh_task_status to check progress',
+                message: 'Task started, use ssh_task_status to check progress / 任务已启动，使用 ssh_task_status 检查进度',
               }),
             },
           ],
@@ -364,7 +368,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
         const summary = taskManager.getTaskSummary(taskId);
 
         if (!summary) {
-          throw new Error(`Task "${taskId}" not found`);
+          throw new Error(`Task "${taskId}" not found / 任务 "${taskId}" 未找到`);
         }
 
         return {
@@ -387,7 +391,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
 
         const task = taskManager.getTask(taskId);
         if (!task) {
-          throw new Error(`Task "${taskId}" not found`);
+          throw new Error(`Task "${taskId}" not found / 任务 "${taskId}" 未找到`);
         }
 
         let output: string;
@@ -428,8 +432,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
               text: JSON.stringify({
                 success,
                 message: success
-                  ? `Task ${taskId} cancelled`
-                  : `Failed to cancel task ${taskId}`,
+                  ? `Task ${taskId} cancelled / 任务 ${taskId} 已取消`
+                  : `Failed to cancel task ${taskId} / 取消任务 ${taskId} 失败`,
               }),
             },
           ],
@@ -503,7 +507,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
               text: JSON.stringify({
                 success: true,
                 encryptedPassword: encrypted,
-                note: 'Add this to your servers.json as "passwordEncrypted" or "sudoPasswordEncrypted"',
+                note: 'Add this to your servers.json as "passwordEncrypted" or "sudoPasswordEncrypted" / 将此值添加到 servers.json 作为 "passwordEncrypted" 或 "sudoPasswordEncrypted"',
               }),
             },
           ],
@@ -520,7 +524,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
               text: JSON.stringify({
                 success: true,
                 masterKey: key,
-                note: 'Save this key securely and set it as MCP_SSH_MASTER_KEY environment variable',
+                note: 'Save this key securely and set it as MCP_SSH_MASTER_KEY environment variable / 安全保存此密钥并设置为 MCP_SSH_MASTER_KEY 环境变量',
               }),
             },
           ],
@@ -528,7 +532,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
       }
 
       default:
-        throw new Error(`Unknown tool: ${name}`);
+        throw new Error(`Unknown tool: ${name} / 未知工具: ${name}`);
     }
   } catch (error) {
     return {
@@ -545,23 +549,25 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
   }
 });
 
-// 启动服务器
+/**
+ * 启动服务器
+ * Start server
+ */
 async function main() {
-  // 加载配置
+  // 加载配置 / Load configuration
   try {
     configManager.loadConfig();
-    console.error('Configuration loaded');
+    console.error('Configuration loaded / 配置已加载');
   } catch (error) {
-    console.error('Warning: Could not load configuration:', error);
+    console.error('Warning: Could not load configuration / 警告: 无法加载配置:', error);
   }
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error('MCP SSH Executor Server started');
+  console.error('MCP SSH Executor Server started / MCP SSH 执行器服务器已启动');
 }
 
 main().catch((error) => {
-  console.error('Server failed to start:', error);
+  console.error('Server failed to start / 服务器启动失败:', error);
   process.exit(1);
 });
-
