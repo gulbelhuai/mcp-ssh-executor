@@ -1,0 +1,18 @@
+# 源码
+src/
+test/
+tsconfig.json
+
+# 开发文件
+*.ts
+!*.d.ts
+
+# 配置文件（用户的）
+servers.json
+
+# 其他
+node_modules/
+.git/
+.gitignore
+
+
