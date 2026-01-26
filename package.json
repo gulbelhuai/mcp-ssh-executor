@@ -1,6 +1,6 @@
 {
-  "name": "@htmitech/mcp-ssh-executor",
-  "version": "1.0.0",
+  "name": "mcp-ssh-executor",
+  "version": "1.2.0",
   "description": "MCP server for SSH connection and command execution with encrypted password support",
   "main": "dist/index.js",
   "type": "module",

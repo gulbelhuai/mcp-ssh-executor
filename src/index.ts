@@ -63,7 +63,7 @@ const tools = [
   },
   {
     name: 'ssh_execute',
-    description: 'Execute SSH command (synchronous mode, wait for completion). Auto-detects sudo commands and inputs password. / 执行SSH命令（同步模式，等待命令完成）。支持自动检测sudo命令并输入密码。',
+    description: 'Execute SSH command (synchronous mode, wait for completion). IMPORTANT: This tool FULLY SUPPORTS sudo commands - it automatically detects sudo password prompts and inputs the configured sudoPassword. You can directly execute "sudo xxx" commands without manual intervention. / 执行SSH命令（同步模式，等待命令完成）。重要：此工具完全支持sudo命令 - 会自动检测sudo密码提示并输入配置的sudoPassword，可直接执行sudo命令，无需手动干预。',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -85,7 +85,7 @@ const tools = [
   },
   {
     name: 'ssh_execute_async',
-    description: 'Execute SSH command asynchronously. Returns task ID for status/result queries. For long-running commands. / 异步执行SSH命令。返回任务ID，可用于后续查询状态和结果。适用于长时间运行的命令。',
+    description: 'Execute SSH command asynchronously. Returns task ID for status/result queries. For long-running commands. SUPPORTS sudo commands with auto password input. / 异步执行SSH命令。返回任务ID，可用于后续查询状态和结果。适用于长时间运行的命令。支持sudo命令自动输入密码。',
     inputSchema: {
       type: 'object' as const,
       properties: {
