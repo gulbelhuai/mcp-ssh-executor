@@ -212,6 +212,32 @@ const tools = [
       properties: {},
     },
   },
+  {
+    name: 'ssh_upload_file',
+    description: 'Upload file to remote server via SFTP. Supports local file path or direct text content. Max file size: 10MB. / 通过SFTP上传文件到远程服务器。支持本地文件路径或直接传入文本内容。最大文件大小：10MB。',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        connectionId: {
+          type: 'string',
+          description: 'Connection ID / 连接ID',
+        },
+        remotePath: {
+          type: 'string',
+          description: 'Remote file path (e.g. /home/user/docker-compose.yml) / 远程文件路径（如 /home/user/docker-compose.yml）',
+        },
+        localPath: {
+          type: 'string',
+          description: 'Local file path to upload (optional, use this OR content) / 要上传的本地文件路径（可选，与content二选一）',
+        },
+        content: {
+          type: 'string',
+          description: 'File content as plain text (optional, use this OR localPath). For script files like docker-compose.yml, Dockerfile, shell scripts, etc. / 文件内容，纯文本格式（可选，与localPath二选一）。适用于docker-compose.yml、Dockerfile、shell脚本等文本文件。',
+        },
+      },
+      required: ['connectionId', 'remotePath'],
+    },
+  },
 ];
 
 // 创建MCP服务器 / Create MCP server
@@ -525,6 +551,60 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
                 success: true,
                 masterKey: key,
                 note: 'Save this key securely and set it as MCP_SSH_MASTER_KEY environment variable / 安全保存此密钥并设置为 MCP_SSH_MASTER_KEY 环境变量',
+              }),
+            },
+          ],
+        };
+      }
+
+      case 'ssh_upload_file': {
+        const { connectionId, remotePath, localPath, content } = args as {
+          connectionId: string;
+          remotePath: string;
+          localPath?: string;
+          content?: string;
+        };
+
+        const sshManager = sshManagers.get(connectionId);
+
+        if (!sshManager) {
+          throw new Error(`Connection "${connectionId}" not found / 连接 "${connectionId}" 未找到`);
+        }
+
+        if (!sshManager.isConnected()) {
+          throw new Error(`Connection "${connectionId}" is not active / 连接 "${connectionId}" 未激活`);
+        }
+
+        if (!localPath && !content) {
+          throw new Error('Must provide either localPath or content / 必须提供 localPath 或 content');
+        }
+
+        let result;
+        if (content) {
+          // 直接上传文本内容
+          // Upload text content directly
+          result = await sshManager.uploadTextFile(remotePath, content);
+        } else {
+          // 从本地路径上传
+          // Upload from local path
+          result = await sshManager.uploadFile(remotePath, { localPath });
+        }
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                success: true,
+                remotePath: result.remotePath,
+                size: result.size,
+                sizeFormatted: result.size < 1024 
+                  ? `${result.size} B` 
+                  : result.size < 1024 * 1024 
+                    ? `${(result.size / 1024).toFixed(2)} KB`
+                    : `${(result.size / 1024 / 1024).toFixed(2)} MB`,
+                duration: result.duration,
+                message: `File uploaded successfully to ${remotePath} / 文件成功上传到 ${remotePath}`,
               }),
             },
           ],

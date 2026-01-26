@@ -132,6 +132,12 @@ cp servers.example.json servers.json
 | `ssh_execute` | 同步执行命令（等待完成） |
 | `ssh_execute_async` | 异步执行命令（立即返回任务ID） |
 
+### 文件传输
+
+| 工具 | 描述 |
+|------|------|
+| `ssh_upload_file` | 上传文件到远程服务器（支持本地路径或直接传入内容，最大10MB） |
+
 ### 任务管理
 
 | 工具 | 描述 |
@@ -179,6 +185,34 @@ ssh_execute(connectionId: "production", command: "sudo apt update")
 
 4. 取消任务（如需要）：ssh_task_cancel(taskId: "abc123")
 ```
+
+### 上传文件
+
+支持两种方式上传文件到远程服务器：
+
+**方式1：上传本地文件**
+```
+ssh_upload_file(
+  connectionId: "production",
+  remotePath: "/home/user/docker-compose.yml",
+  localPath: "C:/projects/myapp/docker-compose.yml"
+)
+```
+
+**方式2：直接传入文件内容（推荐用于AI生成的配置文件）**
+```
+ssh_upload_file(
+  connectionId: "production",
+  remotePath: "/home/user/docker-compose.yml",
+  content: "version: '3'\nservices:\n  web:\n    image: nginx:latest\n    ports:\n      - '80:80'"
+)
+```
+
+支持的文件类型：
+- Docker配置：`docker-compose.yml`、`Dockerfile`
+- Shell脚本：`*.sh`
+- 配置文件：`nginx.conf`、`*.json`、`*.yaml` 等
+- 最大文件大小：10MB
 
 ## 安全注意事项
 

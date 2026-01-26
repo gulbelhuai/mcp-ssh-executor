@@ -6,8 +6,10 @@
  * Responsible for managing SSH connections, executing commands, and handling sudo password input
  */
 
-import { Client, ClientChannel } from 'ssh2';
+import { Client, ClientChannel, SFTPWrapper } from 'ssh2';
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as path from 'path';
 
 export interface SSHConfig {
   host: string;
@@ -30,6 +32,17 @@ export interface StreamingOutput {
   data: string;
   timestamp: number;
 }
+
+export interface UploadResult {
+  success: boolean;
+  remotePath: string;
+  size: number;
+  duration: number;
+}
+
+// 最大文件大小：10MB
+// Maximum file size: 10MB
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 /**
  * SSH连接管理器类
@@ -285,6 +298,122 @@ export class SSHManager extends EventEmitter {
         resolve({ stream, cancel });
       });
     });
+  }
+
+  /**
+   * 上传文件到远程服务器
+   * Upload file to remote server
+   * 
+   * @param remotePath 远程路径 / Remote path
+   * @param localPath 本地文件路径（可选）/ Local file path (optional)
+   * @param content 文件内容，base64编码（可选）/ File content, base64 encoded (optional)
+   */
+  async uploadFile(
+    remotePath: string,
+    options: { localPath?: string; content?: string }
+  ): Promise<UploadResult> {
+    if (!this.connected) {
+      throw new Error('SSH not connected / SSH未连接');
+    }
+
+    const { localPath, content } = options;
+
+    if (!localPath && !content) {
+      throw new Error('Must provide either localPath or content / 必须提供 localPath 或 content');
+    }
+
+    const startTime = Date.now();
+    let fileBuffer: Buffer;
+    let fileSize: number;
+
+    // 获取文件内容
+    // Get file content
+    if (localPath) {
+      // 从本地文件读取
+      // Read from local file
+      if (!fs.existsSync(localPath)) {
+        throw new Error(`Local file not found: ${localPath} / 本地文件不存在: ${localPath}`);
+      }
+
+      const stats = fs.statSync(localPath);
+      if (stats.size > MAX_FILE_SIZE) {
+        throw new Error(
+          `File size ${(stats.size / 1024 / 1024).toFixed(2)}MB exceeds maximum ${MAX_FILE_SIZE / 1024 / 1024}MB / ` +
+          `文件大小 ${(stats.size / 1024 / 1024).toFixed(2)}MB 超过最大限制 ${MAX_FILE_SIZE / 1024 / 1024}MB`
+        );
+      }
+
+      fileBuffer = fs.readFileSync(localPath);
+      fileSize = stats.size;
+    } else {
+      // 从base64内容解码
+      // Decode from base64 content
+      fileBuffer = Buffer.from(content!, 'base64');
+      fileSize = fileBuffer.length;
+
+      if (fileSize > MAX_FILE_SIZE) {
+        throw new Error(
+          `Content size ${(fileSize / 1024 / 1024).toFixed(2)}MB exceeds maximum ${MAX_FILE_SIZE / 1024 / 1024}MB / ` +
+          `内容大小 ${(fileSize / 1024 / 1024).toFixed(2)}MB 超过最大限制 ${MAX_FILE_SIZE / 1024 / 1024}MB`
+        );
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      this.client.sftp((err: Error | undefined, sftp: SFTPWrapper) => {
+        if (err) {
+          reject(new Error(`Failed to start SFTP session: ${err.message} / 无法启动SFTP会话: ${err.message}`));
+          return;
+        }
+
+        // 创建远程目录（如果不存在）
+        // Create remote directory (if not exists)
+        const remoteDir = path.posix.dirname(remotePath);
+        
+        // 使用mkdir -p命令创建目录，然后上传文件
+        // Use mkdir -p command to create directory, then upload file
+        this.client.exec(`mkdir -p "${remoteDir}"`, (mkdirErr: Error | undefined) => {
+          if (mkdirErr) {
+            sftp.end();
+            reject(new Error(`Failed to create remote directory: ${mkdirErr.message} / 无法创建远程目录: ${mkdirErr.message}`));
+            return;
+          }
+
+          const writeStream = sftp.createWriteStream(remotePath);
+
+          writeStream.on('error', (writeErr: Error) => {
+            sftp.end();
+            reject(new Error(`Failed to write file: ${writeErr.message} / 写入文件失败: ${writeErr.message}`));
+          });
+
+          writeStream.on('close', () => {
+            sftp.end();
+            const duration = Date.now() - startTime;
+            resolve({
+              success: true,
+              remotePath,
+              size: fileSize,
+              duration,
+            });
+          });
+
+          writeStream.write(fileBuffer);
+          writeStream.end();
+        });
+      });
+    });
+  }
+
+  /**
+   * 上传文本文件到远程服务器（便捷方法）
+   * Upload text file to remote server (convenience method)
+   * 
+   * @param remotePath 远程路径 / Remote path
+   * @param textContent 文本内容 / Text content
+   */
+  async uploadTextFile(remotePath: string, textContent: string): Promise<UploadResult> {
+    const base64Content = Buffer.from(textContent, 'utf-8').toString('base64');
+    return this.uploadFile(remotePath, { content: base64Content });
   }
 
   /**
