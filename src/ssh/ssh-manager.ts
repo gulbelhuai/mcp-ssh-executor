@@ -40,9 +40,25 @@ export interface UploadResult {
   duration: number;
 }
 
-// 最大文件大小：10MB
-// Maximum file size: 10MB
+export interface DownloadResult {
+  success: boolean;
+  remotePath: string;
+  localPath: string;
+  size: number;
+  duration: number;
+}
+
+export interface SftpCapability {
+  sftpSupported: boolean;
+  reason?: string;
+}
+
+// 最大文件大小：10MB（仅限制通过 MCP 参数直接传入的 content）
+// Maximum file size: 10MB (only limits content passed directly via MCP arguments)
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
+// 通过本地路径流式上传时的上限（防误用，不针对内容）
+// Sanity limit for streaming uploads from local path
+const MAX_STREAM_FILE_SIZE = 2 * 1024 * 1024 * 1024;
 
 /**
  * SSH连接管理器类
@@ -346,9 +362,11 @@ export class SSHManager extends EventEmitter {
       fileBuffer = fs.readFileSync(localPath);
       fileSize = stats.size;
     } else {
-      // 从base64内容解码
-      // Decode from base64 content
-      fileBuffer = Buffer.from(content!, 'base64');
+      // 兼容两种输入：纯文本（首选）与 base64（向后兼容）
+      // Accept both plain text (preferred) and base64 (backward compatible)
+      fileBuffer = this.isLikelyBase64(content!)
+        ? Buffer.from(content!, 'base64')
+        : Buffer.from(content!, 'utf-8');
       fileSize = fileBuffer.length;
 
       if (fileSize > MAX_FILE_SIZE) {
@@ -407,13 +425,297 @@ export class SSHManager extends EventEmitter {
   /**
    * 上传文本文件到远程服务器（便捷方法）
    * Upload text file to remote server (convenience method)
-   * 
+   *
    * @param remotePath 远程路径 / Remote path
    * @param textContent 文本内容 / Text content
    */
   async uploadTextFile(remotePath: string, textContent: string): Promise<UploadResult> {
-    const base64Content = Buffer.from(textContent, 'utf-8').toString('base64');
-    return this.uploadFile(remotePath, { content: base64Content });
+    return this.uploadFile(remotePath, { content: textContent });
+  }
+
+  /**
+
+  /**
+   * 检测服务器是否支持 SFTP 子系统
+   * Check whether the server supports the SFTP subsystem
+   *
+   * JumpServer 等堡垒机通常禁用 SFTP，需要降级到 exec+base64 方案
+   * JumpServer-like bastions usually disable SFTP; fall back to exec+base64
+   */
+  async checkSftpCapability(): Promise<SftpCapability> {
+    if (!this.connected) {
+      throw new Error('SSH not connected / SSH未连接');
+    }
+
+    return new Promise((resolve) => {
+      this.client.sftp((err: Error | undefined, sftp: SFTPWrapper) => {
+        if (err) {
+          resolve({ sftpSupported: false, reason: err.message });
+          return;
+        }
+        // 能打开会话还不够，做一次真实操作（stat 根目录）确认子系统可用
+        // Opening a channel is not enough; do a real operation (stat /) to confirm
+        sftp.stat('.', (statErr) => {
+          sftp.end();
+          if (statErr) {
+            resolve({ sftpSupported: false, reason: statErr.message });
+          } else {
+            resolve({ sftpSupported: true });
+          }
+        });
+      });
+    });
+  }
+
+  /**
+   * 获取 SFTP 会话包装（供分块上传会话复用同一个 SFTP 通道）
+   * Get an SFTP session wrapper (reused by chunked upload sessions)
+   */
+  getSftpChannel(): Promise<SFTPWrapper> {
+    if (!this.connected) {
+      return Promise.reject(new Error('SSH not connected / SSH未连接'));
+    }
+    return new Promise((resolve, reject) => {
+      this.client.sftp((err: Error | undefined, sftp: SFTPWrapper) => {
+        if (err) {
+          reject(new Error(`Failed to start SFTP session: ${err.message} / 无法启动SFTP会话: ${err.message}`));
+          return;
+        }
+        resolve(sftp);
+      });
+    });
+  }
+
+  /**
+   * 流式上传本地文件到远程服务器（管道传输，不整块载入内存）
+   * Stream-upload a local file (pipe, not loaded fully into memory)
+   */
+  async uploadFileStream(remotePath: string, localPath: string): Promise<UploadResult> {
+    if (!this.connected) {
+      throw new Error('SSH not connected / SSH未连接');
+    }
+
+    if (!fs.existsSync(localPath)) {
+      throw new Error(`Local file not found: ${localPath} / 本地文件不存在: ${localPath}`);
+    }
+
+    const stats = fs.statSync(localPath);
+    if (stats.size > MAX_STREAM_FILE_SIZE) {
+      throw new Error(
+        `File size ${(stats.size / 1024 / 1024).toFixed(2)}MB exceeds streaming limit ${MAX_STREAM_FILE_SIZE / 1024 / 1024}MB / ` +
+        `文件大小 ${(stats.size / 1024 / 1024).toFixed(2)}MB 超过流式上传上限 ${MAX_STREAM_FILE_SIZE / 1024 / 1024}MB`
+      );
+    }
+
+    const startTime = Date.now();
+
+    return new Promise((resolve, reject) => {
+      this.client.sftp((err: Error | undefined, sftp: SFTPWrapper) => {
+        if (err) {
+          reject(new Error(`Failed to start SFTP session: ${err.message} / 无法启动SFTP会话: ${err.message}`));
+          return;
+        }
+
+        const remoteDir = path.posix.dirname(remotePath);
+        this.client.exec(`mkdir -p "${remoteDir}"`, (mkdirErr: Error | undefined) => {
+          if (mkdirErr) {
+            sftp.end();
+            reject(new Error(`Failed to create remote directory: ${mkdirErr.message} / 无法创建远程目录: ${mkdirErr.message}`));
+            return;
+          }
+
+          const readStream = fs.createReadStream(localPath);
+          const writeStream = sftp.createWriteStream(remotePath);
+
+          writeStream.on('error', (writeErr: Error) => {
+            readStream.destroy();
+            sftp.end();
+            reject(new Error(`Failed to write file: ${writeErr.message} / 写入文件失败: ${writeErr.message}`));
+          });
+
+          writeStream.on('close', () => {
+            sftp.end();
+            resolve({
+              success: true,
+              remotePath,
+              size: stats.size,
+              duration: Date.now() - startTime,
+            });
+          });
+
+          readStream.on('error', (readErr: Error) => {
+            writeStream.destroy();
+            sftp.end();
+            reject(new Error(`Failed to read local file: ${readErr.message} / 读取本地文件失败: ${readErr.message}`));
+          });
+
+          readStream.pipe(writeStream);
+        });
+      });
+    });
+  }
+
+  /**
+   * 下载远程文件到本地路径（SFTP，内容不经过模型上下文）
+   * Download remote file to a local path (via SFTP, content never enters model context)
+   */
+  async downloadFile(remotePath: string, localPath: string): Promise<DownloadResult> {
+    if (!this.connected) {
+      throw new Error('SSH not connected / SSH未连接');
+    }
+
+    const startTime = Date.now();
+    const resolvedLocal = path.resolve(localPath);
+
+    // 确保本地目录存在 / Ensure local directory exists
+    const localDir = path.dirname(resolvedLocal);
+    if (!fs.existsSync(localDir)) {
+      fs.mkdirSync(localDir, { recursive: true });
+    }
+
+    return new Promise((resolve, reject) => {
+      this.client.sftp((err: Error | undefined, sftp: SFTPWrapper) => {
+        if (err) {
+          reject(new Error(`Failed to start SFTP session: ${err.message} / 无法启动SFTP会话: ${err.message}`));
+          return;
+        }
+
+        sftp.stat(remotePath, (statErr: Error | undefined, stats) => {
+          if (statErr) {
+            sftp.end();
+            reject(new Error(`Remote file not found: ${remotePath} / 远程文件不存在: ${remotePath}`));
+            return;
+          }
+
+          const readStream = sftp.createReadStream(remotePath);
+          const writeStream = fs.createWriteStream(resolvedLocal);
+
+          writeStream.on('error', (writeErr: Error) => {
+            readStream.destroy();
+            sftp.end();
+            reject(new Error(`Failed to write local file: ${writeErr.message} / 写入本地文件失败: ${writeErr.message}`));
+          });
+
+          writeStream.on('close', () => {
+            sftp.end();
+            resolve({
+              success: true,
+              remotePath,
+              localPath: resolvedLocal,
+              size: stats.size,
+              duration: Date.now() - startTime,
+            });
+          });
+
+          readStream.on('error', (readErr: Error) => {
+            writeStream.destroy();
+            sftp.end();
+            reject(new Error(`Failed to read remote file: ${readErr.message} / 读取远程文件失败: ${readErr.message}`));
+          });
+
+          readStream.pipe(writeStream);
+        });
+      });
+    });
+  }
+
+  /**
+   * 兜底方案：通过 exec + base64 传输本地文件（适用于禁用 SFTP 的堡垒机）
+   * Fallback: transfer a local file via exec + base64 (for bastions with SFTP disabled)
+   *
+   * 内容不进入模型上下文，直接从本地文件流到远端 shell
+   * Content never enters model context; streams from local file to remote shell
+   */
+  async uploadFileViaExec(
+    remotePath: string,
+    localPath: string,
+    chunkSize: number = 64 * 1024
+  ): Promise<UploadResult> {
+    if (!this.connected) {
+      throw new Error('SSH not connected / SSH未连接');
+    }
+
+    if (!fs.existsSync(localPath)) {
+      throw new Error(`Local file not found: ${localPath} / 本地文件不存在: ${localPath}`);
+    }
+
+    const stats = fs.statSync(localPath);
+    if (stats.size > MAX_STREAM_FILE_SIZE) {
+      throw new Error(
+        `File size ${(stats.size / 1024 / 1024).toFixed(2)}MB exceeds limit / 文件大小超过上限`
+      );
+    }
+
+    const startTime = Date.now();
+    const remoteDir = path.posix.dirname(remotePath);
+
+    // 先创建远程目录 / Create remote directory first
+    await this.executeCommand(`mkdir -p "${remoteDir}"`);
+    // 截断远程文件 / Truncate remote file
+    await this.executeCommand(`: > "${remotePath}"`);
+
+    const fileBuffer = fs.readFileSync(localPath);
+    const total = fileBuffer.length;
+
+    for (let offset = 0; offset < total; offset += chunkSize) {
+      const chunk = fileBuffer.subarray(offset, offset + chunkSize);
+      const b64 = chunk.toString('base64');
+      // 追加解码写入远端 / append+decode into remote file
+      const result = await this.executeCommand(
+        `printf '%s' '${b64}' | base64 -d >> "${remotePath}"`,
+        120000
+      );
+      if (result.exitCode !== 0) {
+        throw new Error(
+          `exec fallback failed at offset ${offset}: ${result.stderr || 'unknown error'} / ` +
+          `exec兜底传输在偏移 ${offset} 处失败: ${result.stderr || '未知错误'}`
+        );
+      }
+    }
+
+    return {
+      success: true,
+      remotePath,
+      size: total,
+      duration: Date.now() - startTime,
+    };
+  }
+
+  /**
+   * 兜底方案：通过 exec + base64 下载远程文件到本地（适用于禁用 SFTP 的堡垒机）
+   * Fallback: download remote file via exec + base64 (for bastions with SFTP disabled)
+   */
+  async downloadFileViaExec(remotePath: string, localPath: string): Promise<DownloadResult> {
+    if (!this.connected) {
+      throw new Error('SSH not connected / SSH未连接');
+    }
+
+    const startTime = Date.now();
+    const resolvedLocal = path.resolve(localPath);
+
+    const localDir = path.dirname(resolvedLocal);
+    if (!fs.existsSync(localDir)) {
+      fs.mkdirSync(localDir, { recursive: true });
+    }
+
+    // base64 -w0 避免换行干扰 / avoid line wrapping
+    const result = await this.executeCommand(`base64 -w0 "${remotePath}"`, 120000);
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `Failed to read remote file: ${result.stderr || 'unknown error'} / 读取远程文件失败: ${result.stderr || '未知错误'}`
+      );
+    }
+
+    const buf = Buffer.from(result.stdout.replace(/\s+/g, ''), 'base64');
+    fs.writeFileSync(resolvedLocal, buf);
+
+    return {
+      success: true,
+      remotePath,
+      localPath: resolvedLocal,
+      size: buf.length,
+      duration: Date.now() - startTime,
+    };
   }
 
   /**
@@ -448,5 +750,15 @@ export class SSHManager extends EventEmitter {
       .replace(/\[sudo\].*password.*:\s*/gi, '')
       .replace(/Password:\s*/gi, '')
       .replace(/\r/g, '');
+  }
+
+  /**
+   * 启发式判断字符串是否为 base64
+   * Heuristic: does this string look like base64?
+   */
+  private isLikelyBase64(str: string): boolean {
+    if (str.length === 0 || str.length % 4 !== 0) return false;
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(str)) return false;
+    return true;
   }
 }

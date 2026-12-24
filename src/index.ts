@@ -20,12 +20,18 @@ import {
 import { SSHManager } from './ssh/ssh-manager.js';
 import { TaskManager } from './task/task-manager.js';
 import { ConfigManager } from './config/config-manager.js';
+import { SftpSessionManager } from './sftp/sftp-session-manager.js';
 import { encryptPassword, generateMasterKey } from './crypto/password-crypto.js';
 
 // 全局管理器实例 / Global manager instances
 const sshManagers: Map<string, SSHManager> = new Map();
 const taskManager = new TaskManager();
 const configManager = new ConfigManager();
+// 会话式分块上传管理器 / Session-based chunked upload manager
+const sftpSessionManager = new SftpSessionManager((connectionId: string) => {
+  const m = sshManagers.get(connectionId);
+  return m && m.isConnected() ? m : undefined;
+});
 
 // 定义工具 / Define tools
 const tools = [
@@ -214,7 +220,7 @@ const tools = [
   },
   {
     name: 'ssh_upload_file',
-    description: 'Upload file to remote server via SFTP. Supports local file path or direct text content. Max file size: 10MB. / 通过SFTP上传文件到远程服务器。支持本地文件路径或直接传入文本内容。最大文件大小：10MB。',
+    description: 'Upload file to remote server via SFTP. PREFERRED: pass localPath to stream a local file directly (binary-safe, no base64, content never enters context). Also accepts plain-text content for small text files. For SFTP-disabled bastions (e.g. JumpServer), set useExecFallback=true to transfer via exec+base64 automatically. / 通过SFTP上传文件到远程服务器。首选 localPath：本地文件流式直传（二进制安全、无需 base64、内容不经过上下文）。小文本文件可直接传 content。对禁用 SFTP 的堡垒机（如 JumpServer），设 useExecFallback=true 自动走 exec+base64 传输。',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -228,14 +234,120 @@ const tools = [
         },
         localPath: {
           type: 'string',
-          description: 'Local file path to upload (optional, use this OR content) / 要上传的本地文件路径（可选，与content二选一）',
+          description: 'Local file path to upload (STRONGLY PREFERRED, streams directly, binary-safe; use this OR content) / 要上传的本地文件路径（强烈推荐，流式直传、二进制安全；与content二选一）',
         },
         content: {
           type: 'string',
-          description: 'File content as plain text (optional, use this OR localPath). For script files like docker-compose.yml, Dockerfile, shell scripts, etc. / 文件内容，纯文本格式（可选，与localPath二选一）。适用于docker-compose.yml、Dockerfile、shell脚本等文本文件。',
+          description: 'File content as plain text (use this OR localPath). For small text files like docker-compose.yml, Dockerfile, shell scripts. / 文件内容，纯文本格式（与localPath二选一）。适用于小文本文件如 docker-compose.yml、Dockerfile、shell 脚本。',
+        },
+        useExecFallback: {
+          type: 'boolean',
+          description: 'Transfer via exec+base64 instead of SFTP (for bastions/JumpServer with SFTP disabled). Only works with localPath. / 走 exec+base64 传输而非 SFTP（用于禁用SFTP的堡垒机/JumpServer）。仅支持 localPath 方式。',
         },
       },
       required: ['connectionId', 'remotePath'],
+    },
+  },
+  {
+    name: 'ssh_download_file',
+    description: 'Download remote file to a local path via SFTP (binary-safe). Content never enters model context - only metadata (size, path, duration) is returned. Use useExecFallback=true for SFTP-disabled bastions. / 通过SFTP下载远程文件到本地路径（二进制安全）。内容不经过模型上下文——只返回元数据（大小、路径、耗时）。对禁用SFTP的堡垒机设 useExecFallback=true。',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        connectionId: {
+          type: 'string',
+          description: 'Connection ID / 连接ID',
+        },
+        remotePath: {
+          type: 'string',
+          description: 'Remote file path to download / 要下载的远程文件路径',
+        },
+        localPath: {
+          type: 'string',
+          description: 'Local destination path (e.g. E:/tmp/logs.tar.gz) / 本地目标路径（如 E:/tmp/logs.tar.gz）',
+        },
+        useExecFallback: {
+          type: 'boolean',
+          description: 'Use exec+base64 instead of SFTP (for bastions with SFTP disabled) / 走 exec+base64 而非 SFTP（用于禁用SFTP的堡垒机）',
+        },
+      },
+      required: ['connectionId', 'remotePath', 'localPath'],
+    },
+  },
+  {
+    name: 'ssh_sftp_check',
+    description: 'Check whether the SSH server supports the SFTP subsystem. Call once per connection before uploading/downloading to decide whether to use SFTP or exec fallback (common on JumpServer bastions). / 检测SSH服务器是否支持SFTP子系统。建议连接后、上传/下载前调用一次，以决定走SFTP还是exec兜底（JumpServer类堡垒机常见不支持）。',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        connectionId: {
+          type: 'string',
+          description: 'Connection ID / 连接ID',
+        },
+      },
+      required: ['connectionId'],
+    },
+  },
+  {
+    name: 'ssh_upload_begin',
+    description: 'Begin a chunked upload session for large files (server keeps SFTP stream open). Returns uploadId and chunkSize. Then call ssh_upload_chunk repeatedly with base64 data, finally ssh_upload_finish with optional md5. Use this when a file is too large or unreliable to send in one call. / 开始分块上传会话（服务器端保持SFTP写流打开）。返回 uploadId 和 chunkSize。之后反复调用 ssh_upload_chunk 传 base64 数据块，最后调用 ssh_upload_finish（可带 md5 校验）。适用于文件较大或单次传输不可靠的场景。',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        connectionId: {
+          type: 'string',
+          description: 'Connection ID / 连接ID',
+        },
+        remotePath: {
+          type: 'string',
+          description: 'Remote file path (absolute) / 远程文件路径（绝对路径）',
+        },
+        chunkSize: {
+          type: 'number',
+          description: 'Chunk size in bytes for raw data, default 48KB, max 192KB / 每块原始数据字节数，默认48KB，最大192KB',
+        },
+      },
+      required: ['connectionId', 'remotePath'],
+    },
+  },
+  {
+    name: 'ssh_upload_chunk',
+    description: 'Write one base64 chunk to an upload session. Chunks MUST be sent in offset order (use nextOffset from the ack); duplicate chunks are idempotent. / 向上传会话写入一个base64块。必须按 offset 顺序发送（参考 ack 中的 nextOffset）；重复块幂等处理。',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        uploadId: {
+          type: 'string',
+          description: 'Upload session ID from ssh_upload_begin / ssh_upload_begin 返回的会话ID',
+        },
+        offset: {
+          type: 'number',
+          description: 'Byte offset of this chunk in the file / 该块在文件中的字节偏移',
+        },
+        data: {
+          type: 'string',
+          description: 'Base64-encoded raw chunk data / base64 编码的原始块数据',
+        },
+      },
+      required: ['uploadId', 'offset', 'data'],
+    },
+  },
+  {
+    name: 'ssh_upload_finish',
+    description: 'Finish an upload session, close the SFTP stream, return final size + md5. Pass expectedMd5 to verify integrity (md5Match=false means corrupted, restart the session). / 结束上传会话并关闭SFTP流，返回最终大小与md5。传入 expectedMd5 可校验完整性（md5Match=false 表示损坏，需重新上传）。',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        uploadId: {
+          type: 'string',
+          description: 'Upload session ID / 上传会话ID',
+        },
+        expectedMd5: {
+          type: 'string',
+          description: 'Optional md5 hex of the complete file to verify / 可选：完整文件的 md5 hex 用于校验',
+        },
+      },
+      required: ['uploadId'],
     },
   },
 ];
@@ -299,6 +411,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
         if (!sshManager) {
           throw new Error(`Connection "${connectionId}" not found / 连接 "${connectionId}" 未找到`);
         }
+
+        // 清理该连接的未完成上传会话 / drop unfinished upload sessions of this connection
+        await sftpSessionManager.dropConnectionSessions(connectionId);
 
         await sshManager.disconnect();
         sshManagers.delete(connectionId);
@@ -558,11 +673,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
       }
 
       case 'ssh_upload_file': {
-        const { connectionId, remotePath, localPath, content } = args as {
+        const { connectionId, remotePath, localPath, content, useExecFallback } = args as {
           connectionId: string;
           remotePath: string;
           localPath?: string;
           content?: string;
+          useExecFallback?: boolean;
         };
 
         const sshManager = sshManagers.get(connectionId);
@@ -580,14 +696,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
         }
 
         let result;
-        if (content) {
+        if (useExecFallback && localPath) {
+          // 堡垒机兜底：exec+base64 流式传输 / bastion fallback via exec+base64
+          result = await sshManager.uploadFileViaExec(remotePath, localPath);
+        } else if (content) {
           // 直接上传文本内容
           // Upload text content directly
           result = await sshManager.uploadTextFile(remotePath, content);
+        } else if (localPath) {
+          // 从本地路径流式上传（管道，二进制安全）
+          // Stream-upload from local path (piped, binary-safe)
+          result = await sshManager.uploadFileStream(remotePath, localPath);
         } else {
-          // 从本地路径上传
-          // Upload from local path
-          result = await sshManager.uploadFile(remotePath, { localPath });
+          throw new Error('useExecFallback requires localPath / useExecFallback 需要 localPath');
         }
 
         return {
@@ -604,7 +725,149 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
                     ? `${(result.size / 1024).toFixed(2)} KB`
                     : `${(result.size / 1024 / 1024).toFixed(2)} MB`,
                 duration: result.duration,
+                method: useExecFallback && localPath ? 'exec+base64' : 'sftp',
                 message: `File uploaded successfully to ${remotePath} / 文件成功上传到 ${remotePath}`,
+              }),
+            },
+          ],
+        };
+      }
+
+      case 'ssh_download_file': {
+        const { connectionId, remotePath, localPath, useExecFallback } = args as {
+          connectionId: string;
+          remotePath: string;
+          localPath: string;
+          useExecFallback?: boolean;
+        };
+
+        const sshManager = sshManagers.get(connectionId);
+
+        if (!sshManager) {
+          throw new Error(`Connection "${connectionId}" not found / 连接 "${connectionId}" 未找到`);
+        }
+
+        if (!sshManager.isConnected()) {
+          throw new Error(`Connection "${connectionId}" is not active / 连接 "${connectionId}" 未激活`);
+        }
+
+        const result = useExecFallback
+          ? await sshManager.downloadFileViaExec(remotePath, localPath)
+          : await sshManager.downloadFile(remotePath, localPath);
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                success: true,
+                remotePath: result.remotePath,
+                localPath: result.localPath,
+                size: result.size,
+                sizeFormatted: result.size < 1024
+                  ? `${result.size} B`
+                  : result.size < 1024 * 1024
+                    ? `${(result.size / 1024).toFixed(2)} KB`
+                    : `${(result.size / 1024 / 1024).toFixed(2)} MB`,
+                duration: result.duration,
+                method: useExecFallback ? 'exec+base64' : 'sftp',
+                message: `File downloaded to ${result.localPath} / 文件已下载到 ${result.localPath}`,
+              }),
+            },
+          ],
+        };
+      }
+
+      case 'ssh_sftp_check': {
+        const { connectionId } = args as { connectionId: string };
+        const sshManager = sshManagers.get(connectionId);
+
+        if (!sshManager) {
+          throw new Error(`Connection "${connectionId}" not found / 连接 "${connectionId}" 未找到`);
+        }
+
+        const capability = await sshManager.checkSftpCapability();
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                connectionId,
+                sftpSupported: capability.sftpSupported,
+                reason: capability.reason,
+                suggestion: capability.sftpSupported
+                  ? 'SFTP available, use ssh_upload_file/ssh_download_file directly / SFTP可用，直接使用 ssh_upload_file/ssh_download_file'
+                  : 'SFTP NOT available, use useExecFallback=true on upload/download tools / SFTP不可用，上传下载时请设 useExecFallback=true',
+              }),
+            },
+          ],
+        };
+      }
+
+      case 'ssh_upload_begin': {
+        const { connectionId, remotePath, chunkSize } = args as {
+          connectionId: string;
+          remotePath: string;
+          chunkSize?: number;
+        };
+
+        const session = await sftpSessionManager.beginSession(connectionId, remotePath, chunkSize);
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                success: true,
+                ...session,
+                message: `Session started. Read the local file, split into ${session.chunkSize}B chunks, base64-encode each, and call ssh_upload_chunk with offset ${session.nextOffset}, ${session.nextOffset + session.chunkSize}, ... / 会话已建立。将本地文件按 ${session.chunkSize} 字节切块、逐块 base64 后按偏移调用 ssh_upload_chunk`,
+              }),
+            },
+          ],
+        };
+      }
+
+      case 'ssh_upload_chunk': {
+        const { uploadId, offset, data } = args as {
+          uploadId: string;
+          offset: number;
+          data: string;
+        };
+
+        const ack = await sftpSessionManager.writeChunk(uploadId, offset, data);
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                success: true,
+                ...ack,
+                message: `Chunk accepted. Next offset: ${ack.nextOffset} / 块已写入，下一偏移: ${ack.nextOffset}`,
+              }),
+            },
+          ],
+        };
+      }
+
+      case 'ssh_upload_finish': {
+        const { uploadId, expectedMd5 } = args as {
+          uploadId: string;
+          expectedMd5?: string;
+        };
+
+        const result = await sftpSessionManager.finishSession(uploadId, expectedMd5);
+
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                ...result,
+                message: result.md5Match
+                  ? `Upload complete: ${result.remotePath} (${result.size} bytes, md5 ${result.md5}) / 上传完成`
+                  : `MD5 MISMATCH: expected ${expectedMd5}, got ${result.md5}. File corrupted, please re-upload / MD5不匹配，文件已损坏，请重新上传`,
               }),
             },
           ],

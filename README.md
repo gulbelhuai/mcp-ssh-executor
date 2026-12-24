@@ -7,6 +7,7 @@
 - 🔐 **密码加密存储**: 使用 AES-256-GCM 加密算法安全存储密码
 - 🔑 **Sudo自动输入**: 自动检测sudo命令并输入密码
 - ⚡ **异步命令执行**: 支持长时间运行命令的异步执行和状态跟踪
+- 📁 **文件传输**: SFTP 流式上传/下载、分块上传会话（md5 校验）、堡垒机 exec+base64 兜底
 - 🔄 **多连接管理**: 同时管理多个SSH连接
 - 📊 **任务管理**: 完整的任务状态跟踪和输出管理
 
@@ -136,7 +137,12 @@ cp servers.example.json servers.json
 
 | 工具 | 描述 |
 |------|------|
-| `ssh_upload_file` | 上传文件到远程服务器（支持本地路径或直接传入内容，最大10MB） |
+| `ssh_upload_file` | 上传文件（首选 localPath 流式直传，二进制安全；小文本可直接传 content；堡垒机可设 `useExecFallback: true`） |
+| `ssh_download_file` | 下载远程文件到本地路径（二进制安全，内容不经过模型上下文，只返回元数据） |
+| `ssh_sftp_check` | 检测服务器是否支持 SFTP 子系统（JumpServer 类堡垒机通常禁用 SFTP） |
+| `ssh_upload_begin` | 开始分块上传会话（大文件/不稳定传输场景），返回 uploadId 与 chunkSize |
+| `ssh_upload_chunk` | 按偏移顺序写入一个 base64 数据块（重复块幂等） |
+| `ssh_upload_finish` | 结束会话并关闭流，返回最终大小与 md5（可传 expectedMd5 校验完整性） |
 
 ### 任务管理
 
@@ -188,18 +194,19 @@ ssh_execute(connectionId: "production", command: "sudo apt update")
 
 ### 上传文件
 
-支持两种方式上传文件到远程服务器：
+支持多种方式，按推荐顺序：
 
-**方式1：上传本地文件**
+**方式1：本地文件流式直传（强烈推荐，二进制安全，无 base64）**
 ```
 ssh_upload_file(
   connectionId: "production",
-  remotePath: "/home/user/docker-compose.yml",
-  localPath: "C:/projects/myapp/docker-compose.yml"
+  remotePath: "/home/user/app/releases.tar.gz",
+  localPath: "C:/build/releases.tar.gz"
 )
 ```
+内容直接从本地磁盘经 SFTP 管道传输，不进入模型上下文，无 10MB 参数限制（上限 2GB）。
 
-**方式2：直接传入文件内容（推荐用于AI生成的配置文件）**
+**方式2：直接传入小文本内容（适合 AI 生成的配置文件）**
 ```
 ssh_upload_file(
   connectionId: "production",
@@ -208,11 +215,36 @@ ssh_upload_file(
 )
 ```
 
-支持的文件类型：
-- Docker配置：`docker-compose.yml`、`Dockerfile`
-- Shell脚本：`*.sh`
-- 配置文件：`nginx.conf`、`*.json`、`*.yaml` 等
-- 最大文件大小：10MB
+**方式3：分块上传会话（大文件或传输不稳定时）**
+```
+1. ssh_upload_begin(connectionId: "production", remotePath: "/tmp/data.bin")
+   → 返回 { uploadId, chunkSize: 49152 }
+
+2. 本地读取文件，按 chunkSize 切块、逐块 base64：
+   ssh_upload_chunk(uploadId: "…", offset: 0,      data: "<base64块1>")
+   ssh_upload_chunk(uploadId: "…", offset: 49152,  data: "<base64块2>")
+   …（必须按 offset 顺序；重复发送上一块会幂等处理）
+
+3. ssh_upload_finish(uploadId: "…", expectedMd5: "本地文件的md5")
+   → 返回 { size, md5, md5Match }；md5Match=false 表示文件损坏，需重新上传
+```
+
+**方式4：堡垒机兜底（JumpServer 等禁用 SFTP 时）**
+```
+1. 先检测：ssh_sftp_check(connectionId: "jumphost")
+   → { sftpSupported: false }
+
+2. 上传走 exec+base64（内容仍不经过上下文）：
+   ssh_upload_file(connectionId: "jumphost", remotePath: "/tmp/x.bin",
+                   localPath: "C:/local/x.bin", useExecFallback: true)
+
+3. 下载同理：
+   ssh_download_file(connectionId: "jumphost", remotePath: "/var/log/app.log",
+                     localPath: "E:/tmp/app.log", useExecFallback: true)
+```
+
+`content` 参数接受纯文本（首选）或 base64（向后兼容旧用法），通过启发式自动区分。
+文本以外的二进制文件请一律走 `localPath`。
 
 ## 安全注意事项
 

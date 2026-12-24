@@ -6,6 +6,8 @@ dist/
 
 # 敏感配置（包含加密密码）
 servers.json
+servers.json.bak
+servers.json.bak.*
 
 # 环境变量
 .env

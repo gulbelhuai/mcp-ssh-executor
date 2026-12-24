@@ -7,6 +7,7 @@ An MCP (Model Context Protocol) server for SSH connection and command execution.
 - 🔐 **Encrypted Password Storage**: Securely store passwords using AES-256-GCM encryption
 - 🔑 **Auto Sudo Password Input**: Automatically detect sudo prompts and input password
 - ⚡ **Async Command Execution**: Support long-running commands with async execution and status tracking
+- 📁 **File Transfer**: SFTP streaming upload/download, chunked upload sessions (md5 verified), exec+base64 fallback for bastions
 - 🔄 **Multiple Connection Management**: Manage multiple SSH connections simultaneously
 - 📊 **Task Management**: Complete task status tracking and output management
 
@@ -132,6 +133,17 @@ Add this server to Cursor or other MCP clients:
 | `ssh_execute` | Execute command synchronously (wait for completion) |
 | `ssh_execute_async` | Execute command asynchronously (returns task ID immediately) |
 
+### File Transfer
+
+| Tool | Description |
+|------|-------------|
+| `ssh_upload_file` | Upload a file (prefer `localPath` for streaming, binary-safe; small text via `content`; set `useExecFallback: true` for bastions) |
+| `ssh_download_file` | Download remote file to local path (binary-safe, content never enters model context, only metadata returned) |
+| `ssh_sftp_check` | Check whether the server supports the SFTP subsystem (JumpServer-like bastions usually disable it) |
+| `ssh_upload_begin` | Begin a chunked upload session (large/unstable transfers), returns uploadId and chunkSize |
+| `ssh_upload_chunk` | Write one base64 chunk in offset order (duplicate chunks are idempotent) |
+| `ssh_upload_finish` | Finish session, close stream, return final size + md5 (pass expectedMd5 to verify integrity) |
+
 ### Task Management
 
 | Tool | Description |
@@ -179,6 +191,60 @@ ssh_execute(connectionId: "production", command: "sudo apt update")
 
 4. Cancel (if needed): ssh_task_cancel(taskId: "abc123")
 ```
+
+### Uploading Files
+
+Multiple methods, in order of preference:
+
+**Method 1: Stream local file directly (strongly recommended, binary-safe, no base64)**
+```
+ssh_upload_file(
+  connectionId: "production",
+  remotePath: "/home/user/app/releases.tar.gz",
+  localPath: "C:/build/releases.tar.gz"
+)
+```
+Content streams from local disk over SFTP, never entering model context; no 10MB argument limit (streaming cap 2GB).
+
+**Method 2: Small text content inline (great for AI-generated config files)**
+```
+ssh_upload_file(
+  connectionId: "production",
+  remotePath: "/home/user/docker-compose.yml",
+  content: "version: '3'\nservices:\n  web:\n    image: nginx:latest"
+)
+```
+
+**Method 3: Chunked upload session (large or unstable transfers)**
+```
+1. ssh_upload_begin(connectionId: "production", remotePath: "/tmp/data.bin")
+   → { uploadId, chunkSize: 49152 }
+
+2. Read the local file, split by chunkSize, base64 each chunk:
+   ssh_upload_chunk(uploadId: "…", offset: 0,      data: "<base64 chunk 1>")
+   ssh_upload_chunk(uploadId: "…", offset: 49152,  data: "<base64 chunk 2>")
+   … (offset order required; resending the previous chunk is idempotent)
+
+3. ssh_upload_finish(uploadId: "…", expectedMd5: "md5 of local file")
+   → { size, md5, md5Match }; md5Match=false means corrupted, re-upload
+```
+
+**Method 4: Bastion fallback (JumpServer etc. with SFTP disabled)**
+```
+1. Check first: ssh_sftp_check(connectionId: "jumphost")
+   → { sftpSupported: false }
+
+2. Upload via exec+base64 (content still bypasses context):
+   ssh_upload_file(connectionId: "jumphost", remotePath: "/tmp/x.bin",
+                   localPath: "C:/local/x.bin", useExecFallback: true)
+
+3. Download likewise:
+   ssh_download_file(connectionId: "jumphost", remotePath: "/var/log/app.log",
+                     localPath: "E:/tmp/app.log", useExecFallback: true)
+```
+
+The `content` parameter accepts plain text (preferred) or base64 (backward compatible), auto-detected heuristically.
+Always use `localPath` for binary files.
 
 ## Security Notes
 
