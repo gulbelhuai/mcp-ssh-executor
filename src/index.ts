@@ -33,6 +33,16 @@ const sftpSessionManager = new SftpSessionManager((connectionId: string) => {
   return m && m.isConnected() ? m : undefined;
 });
 
+// JumpServer 等堡垒机禁用 SFTP 时，SFTP 请求会被资产选择菜单拦截，
+// 返回的错误文案形如 "please select one of the assets ..."。
+// When bastions (JumpServer etc.) disable SFTP, the request is answered
+// with an interactive asset-selection menu instead of an SFTP channel.
+const BASTION_SFTP_ERROR_PATTERNS: RegExp[] = [
+  /please select one of the assets/i,
+  /Direct\/Gateway/i,
+  /选择资产/i,
+];
+
 // 定义工具 / Define tools
 const tools = [
   {
@@ -356,7 +366,7 @@ const tools = [
 const server = new Server(
   {
     name: 'mcp-ssh-executor',
-    version: '1.0.0',
+    version: '1.3.0',
   },
   {
     capabilities: {
@@ -700,13 +710,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
           // 堡垒机兜底：exec+base64 流式传输 / bastion fallback via exec+base64
           result = await sshManager.uploadFileViaExec(remotePath, localPath);
         } else if (content) {
-          // 直接上传文本内容
-          // Upload text content directly
+          // 直接上传文本内容 / Upload text content directly
           result = await sshManager.uploadTextFile(remotePath, content);
         } else if (localPath) {
           // 从本地路径流式上传（管道，二进制安全）
           // Stream-upload from local path (piped, binary-safe)
-          result = await sshManager.uploadFileStream(remotePath, localPath);
+          result = await sshManager.uploadFileStream(remotePath, localPath).catch(async (err: Error) => {
+            // JumpServer 等堡垒机会用资产菜单文案让 SFTP 写入失败。
+            // Bastions like JumpServer fail the SFTP write with an asset-menu message.
+            if (BASTION_SFTP_ERROR_PATTERNS.some((p) => p.test(err.message))) {
+              return sshManager.uploadFileViaExec(remotePath, localPath!);
+            }
+            throw err;
+          });
         } else {
           throw new Error('useExecFallback requires localPath / useExecFallback 需要 localPath');
         }
@@ -753,7 +769,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request: { params: { name
 
         const result = useExecFallback
           ? await sshManager.downloadFileViaExec(remotePath, localPath)
-          : await sshManager.downloadFile(remotePath, localPath);
+          : await sshManager.downloadFile(remotePath, localPath).catch(async (err: Error) => {
+              // 堡垒机资产菜单文案 → 自动降级 exec+base64 / bastion menu message → exec fallback
+              if (BASTION_SFTP_ERROR_PATTERNS.some((p) => p.test(err.message))) {
+                return sshManager.downloadFileViaExec(remotePath, localPath);
+              }
+              throw err;
+            });
 
         return {
           content: [
