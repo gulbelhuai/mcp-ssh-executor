@@ -68,9 +68,14 @@ export class SSHManager extends EventEmitter {
   private client: Client;
   private connected: boolean = false;
   private config: SSHConfig | null = null;
+  /** 最近一次底层错误（用于 connect 超时时给出真实原因）*/
+  /** Last underlying error (to explain the real cause on connect timeout) */
+  private lastError: Error | null = null;
 
   constructor() {
     super();
+    // EventEmitter 抛 error 事件但无监听者时不会崩溃（我们始终在 client 上兜底），
+    // 但 SSHManager 自身被外部监听 error 时同样安全。
     this.client = new Client();
     this.setupEventHandlers();
   }
@@ -86,7 +91,20 @@ export class SSHManager extends EventEmitter {
     });
 
     this.client.on('error', (err: Error) => {
-      this.emit('error', err);
+      // 关键兜底：SSH 握手/认证过程中任何时刻冒出的 error 事件
+      // 都必须有 listener，否则 Node 会以 unhandled error 直接崩溃，
+      // 拖垮整个 MCP 进程（表现为 Connection closed / Not connected）。
+      // Critical: every 'error' event from the SSH client MUST have a
+      // listener, otherwise Node crashes the whole MCP process with an
+      // unhandled error (seen as "Connection closed" then "Not connected").
+      this.lastError = err;
+      // 仅在确有外部监听者时才转发 error 事件；
+      // EventEmitter 在无人监听时 emit('error') 会直接 throw 崩溃进程。
+      // Only re-emit when an external listener exists; emitting 'error'
+      // with no listeners makes EventEmitter throw and crash the process.
+      if (this.listenerCount('error') > 0) {
+        this.emit('error', err);
+      }
     });
 
     this.client.on('close', () => {
@@ -111,17 +129,35 @@ export class SSHManager extends EventEmitter {
     this.config = config;
 
     return new Promise((resolve, reject) => {
+      let settled = false;
+
       const timeout = setTimeout(() => {
-        reject(new Error('Connection timeout / 连接超时'));
+        if (settled) return;
+        settled = true;
+        // 超时往往由底层错误引起（如认证失败重试），带上真实原因
+        // Timeouts are usually preceded by an underlying error (e.g. auth);
+        // surface the real cause instead of a bare "timeout".
+        const cause = this.lastError ? ` (last error: ${this.lastError.message})` : '';
+        reject(new Error(`Connection timeout${cause} / 连接超时${cause}`));
       }, 30000);
 
       this.client.once('ready', () => {
         clearTimeout(timeout);
+        if (settled) return;
+        settled = true;
         resolve();
       });
 
       this.client.once('error', (err: Error) => {
         clearTimeout(timeout);
+        if (settled) {
+          // connect 已结算后仍可能有滞后 error 事件（重试阶段），
+          // 此时 promise 已不能用，但 client.on('error') 兜底已防止进程崩溃
+          // Late error after settlement (auth retries); the persistent
+          // on('error') handler already prevents a process crash.
+          return;
+        }
+        settled = true;
         reject(err);
       });
 
