@@ -1,2 +1,0 @@
-Configuration loaded / 配置已加载
-MCP SSH Executor Server started / MCP SSH 执行器服务器已启动
